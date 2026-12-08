@@ -192,6 +192,8 @@ public class Network: Module {
         )
         guard self.available else { return }
         
+        self.menuBar.widgets.compactMap({ $0.item as? SpeedWidget }).forEach { $0.maxValue = 1_250_000_000 } // 10 Gbit/s
+        
         self.usageReader = UsageReader(.network, history: true) { [weak self] value in
             guard let self, var value else { return }
             // The reader replays its saved snapshot during initialization.

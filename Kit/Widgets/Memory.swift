@@ -21,6 +21,22 @@ public class MemoryWidget: WidgetWrapper {
     
     private let width: CGFloat = 50
     
+    private lazy var formatStore = ValueFormatStore(module: self.title, widget: self.type)
+    public private(set) lazy var valueFormat: ValueFormat = self.formatStore.load()
+    private lazy var formatSettings = ValueFormatSettings(store: self.formatStore, format: self.valueFormat) { [weak self] format in
+        guard let self else { return }
+        self.queue.sync {
+            self.valueFormat = format
+            if let bytes = self.bytes {
+                self.value = self.formatted(bytes)
+            }
+        }
+        self.reservedWidth.reset()
+        self.display()
+    }
+    private let reservedWidth = ReservedWidth()
+    private var bytes: (free: Int64, used: Int64, kilo: Double, legacy: (String, String))?
+    
     public init(title: String, config: NSDictionary?, preview: Bool = false) {
         if config != nil {
             var configuration = config!
@@ -52,6 +68,7 @@ public class MemoryWidget: WidgetWrapper {
             self.orderReversedState = Store.shared.bool(key: "\(self.title)_\(self.type.rawValue)_orderReversed", defaultValue: self.orderReversedState)
             self.symbolsState = Store.shared.bool(key: "\(self.title)_\(self.type.rawValue)_symbols", defaultValue: self.symbolsState)
             self.colorState = SColor.fromString(Store.shared.string(key: "\(self.title)_\(self.type.rawValue)_color", defaultValue: self.colorState.key))
+            self.valueFormat = self.formatStore.load()
         }
         
         if preview {
@@ -69,15 +86,16 @@ public class MemoryWidget: WidgetWrapper {
         var value: (String, String) = ("", "")
         var percentage: Double = 0
         var pressureLevel: RAMPressure = .normal
+        var format = ValueFormat()
         self.queue.sync {
             value = self.value
             percentage = self.percentage
             pressureLevel = self.pressureLevel
+            format = self.valueFormat
         }
         
         let letterWidth: CGFloat = 8
         let rowHeight: CGFloat = self.frame.height / 2
-        var width: CGFloat = self.width
         var x: CGFloat = 0
         
         let freeY: CGFloat = !self.orderReversedState ? rowHeight+1 : 1
@@ -86,10 +104,14 @@ public class MemoryWidget: WidgetWrapper {
         let style = NSMutableParagraphStyle()
         style.alignment = .right
         var attributes = [
-            NSAttributedString.Key.font: NSFont.systemFont(ofSize: 9, weight: .light),
+            NSAttributedString.Key.font: format.font(ofSize: 9, weight: .light),
             NSAttributedString.Key.foregroundColor: NSColor.textColor,
             NSAttributedString.Key.paragraphStyle: style
         ]
+        var width: CGFloat = self.width
+        if format.width == .reserve {
+            width = self.reservedWidth.width("values", strings: [value.0, value.1], attributes: attributes) + 2
+        }
         
         if self.symbolsState {
             var rect = CGRect(x: Constants.Widget.margin.x, y: freeY, width: letterWidth, height: rowHeight)
@@ -150,6 +172,23 @@ public class MemoryWidget: WidgetWrapper {
         })
     }
     
+    /// Same as `setValue(_:usedPercentage:)`, but lets the widget apply its value format.
+    /// `legacy` is what the module showed before and is kept while the format is left on Auto.
+    public func setValue(free: Int64, used: Int64, kilo: Double, legacy: (String, String), usedPercentage: Double) {
+        let value = self.queue.sync { () -> (String, String) in
+            self.bytes = (free, used, kilo, legacy)
+            return self.formatted(self.bytes!)
+        }
+        self.setValue(value, usedPercentage: usedPercentage)
+    }
+    
+    private func formatted(_ bytes: (free: Int64, used: Int64, kilo: Double, legacy: (String, String))) -> (String, String) {
+        (
+            ValueFormatter.size(bytes.free, kilo: bytes.kilo, format: self.valueFormat, legacy: bytes.legacy.0),
+            ValueFormatter.size(bytes.used, kilo: bytes.kilo, format: self.valueFormat, legacy: bytes.legacy.1)
+        )
+    }
+    
     public func setPressure(_ newPressureLevel: RAMPressure) {
         let updated = self.queue.sync { () -> Bool in
             guard self.pressureLevel != newPressureLevel else { return false }
@@ -180,6 +219,8 @@ public class MemoryWidget: WidgetWrapper {
                 state: self.orderReversedState
             ))
         ]))
+        
+        view.addArrangedSubview(self.formatSettings.section(ValueFormat.Field.allCases))
         
         return view
     }

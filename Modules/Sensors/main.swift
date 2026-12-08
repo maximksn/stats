@@ -41,6 +41,8 @@ public class Sensors: Module {
         )
         guard self.available else { return }
         
+        self.menuBar.widgets.compactMap({ $0.item as? StackWidget }).forEach { $0.valueFormatFields = [.decimals, .width, .monospaced] }
+        
         self.sensorsReader = SensorsReader { [weak self] value in
             self?.usageCallback(value)
         }
@@ -114,6 +116,9 @@ public class Sensors: Module {
             case let widget as Mini:
                 if let active = value.sensors.first(where: { $0.key == self.selectedSensor }) {
                     var value: Double = active.localValue/100
+                    if widget.valueFormat.decimals != nil {
+                        value = active.miniValue/100
+                    }
                     var unit: String = active.miniUnit
                     if let fan = active as? Fan, self.fanValueState == .percentage {
                         value = Double(fan.percentage)/100
@@ -130,7 +135,7 @@ public class Sensors: Module {
                 
                 value.sensors.forEach { (s: Sensor_p) in
                     if s.state {
-                        var value = s.formattedMiniValue
+                        var value = s.formattedMiniValue(decimals: widget.valueFormat.decimals)
                         if let f = s as? Fan {
                             if self.fanValueState == .percentage {
                                 value = "\(f.percentage)%"

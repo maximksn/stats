@@ -254,6 +254,8 @@ public class Disk: Module {
         )
         guard self.available else { return }
         
+        self.menuBar.widgets.compactMap({ $0.item as? SpeedWidget }).forEach { $0.maxValue = 16_000_000_000 } // 16 GB/s
+        
         self.capacityReader = CapacityReader(.disk) { [weak self] value in
             if let value {
                 self?.capacityCallback(value)
@@ -329,7 +331,11 @@ public class Disk: Module {
             case let widget as Mini: widget.setValue(d.percentage)
             case let widget as BarChart: widget.setValue([[ColorValue(d.percentage)]])
             case let widget as MemoryWidget:
-                widget.setValue((DiskSize(d.free).getReadableMemory(), DiskSize(d.size - d.free).getReadableMemory()), usedPercentage: d.percentage)
+                widget.setValue(
+                    free: d.free, used: d.size - d.free, kilo: 1_000,
+                    legacy: (DiskSize(d.free).getReadableMemory(), DiskSize(d.size - d.free).getReadableMemory()),
+                    usedPercentage: d.percentage
+                )
             case let widget as PieChart:
                 widget.setValue([
                     ColorValue(d.percentage, color: self.mainColor)

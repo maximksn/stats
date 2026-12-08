@@ -197,7 +197,7 @@ public class RAM: Module {
             case let widget as MemoryWidget:
                 let free = Units(bytes: Int64(value.free)).getReadableMemory(style: .memory)
                 let used = Units(bytes: Int64(value.used)).getReadableMemory(style: .memory)
-                widget.setValue((free, used), usedPercentage: value.usage)
+                widget.setValue(free: Int64(value.free), used: Int64(value.used), kilo: 1_024, legacy: (free, used), usedPercentage: value.usage)
                 widget.setPressure(value.pressure.value)
             case let widget as Tachometer:
                 widget.setValue([

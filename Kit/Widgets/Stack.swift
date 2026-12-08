@@ -44,6 +44,22 @@ public class StackWidget: WidgetWrapper {
     
     private let orderTableView: OrderTableView = OrderTableView()
     
+    private lazy var formatStore = ValueFormatStore(module: self.title, widget: self.type, sharedMonospacedKey: "\(self.title)_\(self.type.rawValue)_monospacedFont")
+    public private(set) lazy var valueFormat: ValueFormat = self.formatStore.load()
+    /// The module formats the values itself; it adds `.decimals` here when it reads `valueFormat.decimals`.
+    public var valueFormatFields: [ValueFormat.Field] = [.width, .monospaced]
+    private lazy var formatSettings = ValueFormatSettings(store: self.formatStore, format: self.valueFormat) { [weak self] format in
+        guard let self else { return }
+        self.queue.sync {
+            self.valueFormat = format
+            self.monospacedFontState = format.monospacedDigits
+            self.stickyWidths.removeAll()
+        }
+        self.reservedWidth.reset()
+        self.display()
+    }
+    private let reservedWidth = ReservedWidth()
+    
     private var alignment: NSTextAlignment {
         if let alignmentPair = Alignments.first(where: { $0.key == self.alignmentState }) {
             return alignmentPair.additional as? NSTextAlignment ?? .left
@@ -76,6 +92,7 @@ public class StackWidget: WidgetWrapper {
                 self.fixedSizeState = Store.shared.bool(key: "\(self.title)_\(self.type.rawValue)_size", defaultValue: self.fixedSizeState)
             }
             self.monospacedFontState = Store.shared.bool(key: "\(self.title)_\(self.type.rawValue)_monospacedFont", defaultValue: self.monospacedFontState)
+            self.valueFormat = self.formatStore.load()
             self.alignmentState = Store.shared.string(key: "\(self.title)_\(self.type.rawValue)_alignment", defaultValue: self.alignmentState)
         }
         
@@ -163,14 +180,16 @@ public class StackWidget: WidgetWrapper {
     private func drawOneRow(_ x: CGFloat, _ element: Stack_t) -> CGFloat {
         var monospacedFontState: Bool = false
         var fixedSizeState: Bool = false
+        var reserveWidth: Bool = false
         var alignment: NSTextAlignment = .left
         self.queue.sync {
             monospacedFontState = self.monospacedFontState
             fixedSizeState = self.fixedSizeState
+            reserveWidth = self.valueFormat.width == .reserve
             alignment = self.alignment
         }
         
-        let entry = self.textCache.entry(element.value, key: "one|\(monospacedFontState)|\(alignment.rawValue)") {
+        let attributes: () -> [NSAttributedString.Key: Any] = {
             let font: NSFont = monospacedFontState
                 ? NSFont.monospacedDigitSystemFont(ofSize: 13, weight: .regular)
                 : NSFont.systemFont(ofSize: 13, weight: .regular)
@@ -182,9 +201,12 @@ public class StackWidget: WidgetWrapper {
                 NSAttributedString.Key.paragraphStyle: style
             ]
         }
+        let entry = self.textCache.entry(element.value, key: "one|\(monospacedFontState)|\(alignment.rawValue)", attributes: attributes)
         
         var width: CGFloat = self.oneRowWidth
-        if !fixedSizeState {
+        if !fixedSizeState && reserveWidth {
+            width = self.reservedWidth.width("one|\(element.key)", strings: [element.value], attributes: attributes()) + 2
+        } else if !fixedSizeState {
             width = self.columnWidth(entry.width, key: "one|\(element.key)")
         }
         
@@ -198,10 +220,12 @@ public class StackWidget: WidgetWrapper {
         let rowHeight: CGFloat = self.frame.height / 2
         var monospacedFontState: Bool = false
         var fixedSizeState: Bool = false
+        var reserveWidth: Bool = false
         var alignment: NSTextAlignment = .left
         self.queue.sync {
             monospacedFontState = self.monospacedFontState
             fixedSizeState = self.fixedSizeState
+            reserveWidth = self.valueFormat.width == .reserve
             alignment = self.alignment
         }
         
@@ -223,7 +247,10 @@ public class StackWidget: WidgetWrapper {
         let bottom = bottomElement.map { self.textCache.entry($0.value, key: key, attributes: attributes) }
         
         var width: CGFloat = self.twoRowWidth
-        if !fixedSizeState {
+        if !fixedSizeState && reserveWidth {
+            let strings = [topElement.value] + (bottomElement.map { [$0.value] } ?? [])
+            width = max(20, self.reservedWidth.width("two|\(topElement.key)|\(bottomElement?.key ?? "")", strings: strings, attributes: attributes())) + 2
+        } else if !fixedSizeState {
             let key = "two|\(topElement.key)|\(bottomElement?.key ?? "")"
             width = self.columnWidth(max(top.width, bottom?.width ?? 0), key: key, minimumTextWidth: 20)
         }
@@ -283,10 +310,6 @@ public class StackWidget: WidgetWrapper {
                 items: SensorsWidgetMode,
                 selected: self.modeState.rawValue
             )),
-            PreferencesRow(localizedString("Monospaced font"), component: self.switchView(
-                action: #selector(self.toggleMonospacedFont),
-                state: self.monospacedFontState
-            )),
             PreferencesRow(localizedString("Alignment"), component: self.selectView(
                 action: #selector(self.toggleAlignment),
                 items: Alignments,
@@ -300,6 +323,8 @@ public class StackWidget: WidgetWrapper {
             )))
         }
         view.addArrangedSubview(PreferencesSection(rows))
+        
+        view.addArrangedSubview(self.formatSettings.section(self.valueFormatFields))
         
         view.addArrangedSubview(self.orderTableView)
         
@@ -321,15 +346,6 @@ public class StackWidget: WidgetWrapper {
             self.fixedSizeState = state
         }
         Store.shared.set(key: "\(self.title)_\(self.type.rawValue)_size", value: self.fixedSizeState)
-        self.display()
-    }
-    
-    @objc private func toggleMonospacedFont(_ sender: NSControl) {
-        let state = controlState(sender)
-        self.queue.sync {
-            self.monospacedFontState = state
-        }
-        Store.shared.set(key: "\(self.title)_\(self.type.rawValue)_monospacedFont", value: self.monospacedFontState)
         self.display()
     }
     

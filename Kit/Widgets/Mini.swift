@@ -23,6 +23,18 @@ public class Mini: WidgetWrapper {
     private var _colorZones: colorZones = (0.6, 0.8)
     private var _suffix: String = "%"
     
+    private lazy var formatStore = ValueFormatStore(module: self.title, widget: self.type)
+    public private(set) lazy var valueFormat: ValueFormat = self.formatStore.load()
+    private lazy var formatSettings = ValueFormatSettings(store: self.formatStore, format: self.valueFormat) { [weak self] format in
+        guard let self else { return }
+        self.queue.sync {
+            self.valueFormat = format
+        }
+        self.reservedWidth.reset()
+        self.display()
+    }
+    private let reservedWidth = ReservedWidth()
+    
     private var defaultLabel: String
     private var _label: String
     
@@ -82,6 +94,7 @@ public class Mini: WidgetWrapper {
             self.colorState = SColor.fromString(Store.shared.string(key: "\(self.title)_\(self.type.rawValue)_color", defaultValue: self.colorState.key))
             self.labelState = Store.shared.bool(key: "\(self.title)_\(self.type.rawValue)_label", defaultValue: self.labelState)
             self.alignmentState = Store.shared.string(key: "\(self.title)_\(self.type.rawValue)_alignment", defaultValue: self.alignmentState)
+            self.valueFormat = self.formatStore.load()
         }
     }
     
@@ -97,12 +110,14 @@ public class Mini: WidgetWrapper {
         var colorZones: colorZones = (0.6, 0.8)
         var label: String = ""
         var suffix: String = ""
+        var format = ValueFormat()
         self.queue.sync {
             value = self._value
             pressureLevel = self._pressureLevel
             colorZones = self._colorZones
             label = self._label
             suffix = self._suffix
+            format = self.valueFormat
         }
         
         let valueSize: CGFloat = self.labelState ? 12 : 14
@@ -136,15 +151,20 @@ public class Mini: WidgetWrapper {
         }
         
         let stringAttributes = [
-            NSAttributedString.Key.font: NSFont.systemFont(ofSize: valueSize, weight: .regular),
+            NSAttributedString.Key.font: format.font(ofSize: valueSize, weight: .regular),
             NSAttributedString.Key.foregroundColor: color,
             NSAttributedString.Key.paragraphStyle: style
         ]
-        let rect = CGRect(x: origin.x, y: origin.y, width: self.width - (Constants.Widget.margin.x*2), height: valueSize+1)
-        let str = NSAttributedString.init(string: "\(Int(value.rounded(toPlaces: 2) * 100))\(suffix)", attributes: stringAttributes)
+        let text = "\(ValueFormatter.percentage(value, decimals: format.decimals))\(suffix)"
+        var width = self.width
+        if format.decimals != nil || format.width == .reserve {
+            width = max(width, self.reservedWidth.width("value", strings: [text], attributes: stringAttributes) + (Constants.Widget.margin.x*2))
+        }
+        let rect = CGRect(x: origin.x, y: origin.y, width: width - (Constants.Widget.margin.x*2), height: valueSize+1)
+        let str = NSAttributedString.init(string: text, attributes: stringAttributes)
         str.draw(with: rect)
         
-        self.setWidth(self.width)
+        self.setWidth(width)
     }
     
     public func setValue(_ newValue: Double) {
@@ -232,6 +252,8 @@ public class Mini: WidgetWrapper {
                 selected: self.alignmentState
             ))
         ]))
+        
+        view.addArrangedSubview(self.formatSettings.section([.decimals, .width, .monospaced]))
         
         return view
     }

@@ -694,3 +694,25 @@ internal let HIDSensorsList: [Sensor] = [
     Sensor(key: "gas gauge battery", name: "Battery", group: .sensor, type: .temperature, platforms: Platform.all),
     Sensor(key: "NAND CH% temp", name: "Disk %s", group: .GPU, type: .temperature, platforms: Platform.all)
 ]
+
+// MARK: - Value format
+
+extension Sensor_p {
+    /// The reading in the unit shown in the menu bar, before rounding.
+    var miniValue: Double {
+        self.type == .temperature ? ValueFormatter.temperatureValue(self.value) : self.value
+    }
+    
+    /// `formattedMiniValue` with a fixed number of decimals; `nil` keeps the original rounding.
+    func formattedMiniValue(decimals: Int?) -> String {
+        guard let decimals else { return self.formattedMiniValue }
+        switch self.type {
+        case .temperature:
+            return "\(ValueFormatter.number(self.miniValue, decimals: decimals))\(self.miniUnit)"
+        case .voltage, .power, .energy, .current:
+            return "\(ValueFormatter.number(self.value, decimals: decimals))\(self.unit)"
+        case .fan:
+            return self.formattedMiniValue
+        }
+    }
+}

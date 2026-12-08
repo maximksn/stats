@@ -85,9 +85,17 @@ public class SpeedWidget: WidgetWrapper {
     private var base: DataSizeBase {
         DataSizeBase(rawValue: Store.shared.string(key: "\(self.title)_base", defaultValue: "byte")) ?? .byte
     }
-    private var speedUnit: String {
-        networkSpeedUnit(from: Store.shared.string(key: "\(self.title)_speedUnit", defaultValue: NetworkSpeedUnitAuto)).key
+    private lazy var formatStore = ValueFormatStore(module: self.title, widget: self.type, sharedUnitKey: "\(self.title)_speedUnit")
+    private lazy var valueFormat: ValueFormat = self.formatStore.load()
+    private lazy var formatSettings = ValueFormatSettings(store: self.formatStore, format: self.valueFormat) { [weak self] format in
+        self?.valueFormat = format
+        self?.reservedWidth.reset()
+        self?.display()
     }
+    private let reservedWidth = ReservedWidth()
+    /// The fastest value the module expects, in bytes per second. With a fixed unit the
+    /// reserved width fits it from the start (e.g. "1250 MB/s"); 0 reserves three digits.
+    public var maxValue: Int64 = 0
     
     public init(title: String, config: NSDictionary?, preview: Bool = false) {
         let widgetTitle: String = title
@@ -110,6 +118,7 @@ public class SpeedWidget: WidgetWrapper {
             height: Constants.Widget.height - (2*Constants.Widget.margin.y)
         ))
         self.canDrawConcurrently = true
+        self.valueFormat = self.formatStore.load()
         
         if !preview {
             self.valueState = Store.shared.bool(key: "\(self.title)_\(self.type.rawValue)_value", defaultValue: self.valueState)
@@ -219,7 +228,7 @@ public class SpeedWidget: WidgetWrapper {
         }
         
         if self.valueState {
-            width += self.drawValue(value, offset: CGPoint(x: width, y: 0), color: valueColor)
+            width += self.drawValue(value, key: symbol, offset: CGPoint(x: width, y: 0), color: valueColor)
         }
         
         if self.iconAlignmentState == "right" {
@@ -240,7 +249,7 @@ public class SpeedWidget: WidgetWrapper {
         return width
     }
     
-    private func drawValue(_ value: Int64, offset: CGPoint, color: NSColor) -> CGFloat {
+    private func drawValue(_ value: Int64, key: String, offset: CGPoint, color: NSColor) -> CGFloat {
         var rowWidth: CGFloat = self.unitsState ? 58 : 32
         let height: CGFloat = self.frame.height
         let style = NSMutableParagraphStyle()
@@ -248,16 +257,19 @@ public class SpeedWidget: WidgetWrapper {
         let size: CGFloat = 10
         
         let inputStringAttributes = [
-            NSAttributedString.Key.font: NSFont.systemFont(ofSize: 11, weight: .regular),
+            NSAttributedString.Key.font: self.valueFormat.font(ofSize: 11, weight: .regular),
             NSAttributedString.Key.foregroundColor: color,
             NSAttributedString.Key.paragraphStyle: style
         ]
         
+        let text = self.formattedSpeed(value)
         let value = NSAttributedString.init(
-            string: Units(bytes: value).getReadableSpeed(base: self.base, unit: self.speedUnit, omitUnits: !self.unitsState),
+            string: text,
             attributes: inputStringAttributes
         )
-        if self.speedUnit != NetworkSpeedUnitAuto {
+        if self.valueFormat.width == .reserve {
+            rowWidth = self.reservedWidth.width("one-\(key)", strings: [text], extra: self.unitVariants(text), attributes: inputStringAttributes) + 2 + (Constants.Widget.margin.x*2)
+        } else if self.valueFormat.fixedUnit != nil {
             rowWidth = max(rowWidth, value.size().width.rounded(.up) + (Constants.Widget.margin.x*2))
         }
         let rect = CGRect(x: offset.x, y: (height-size)/2 + offset.y + 1, width: rowWidth - (Constants.Widget.margin.x*2), height: size)
@@ -354,12 +366,12 @@ public class SpeedWidget: WidgetWrapper {
             style.alignment = self.valueAlignment
             
             let inputStringAttributes = [
-                NSAttributedString.Key.font: NSFont.systemFont(ofSize: 9, weight: .light),
+                NSAttributedString.Key.font: self.valueFormat.font(ofSize: 9, weight: .light),
                 NSAttributedString.Key.foregroundColor: self.inputColor(self.valueColorState),
                 NSAttributedString.Key.paragraphStyle: style
             ]
             let outputStringAttributes = [
-                NSAttributedString.Key.font: NSFont.systemFont(ofSize: 9, weight: .light),
+                NSAttributedString.Key.font: self.valueFormat.font(ofSize: 9, weight: .light),
                 NSAttributedString.Key.foregroundColor: self.outputColor(self.valueColorState),
                 NSAttributedString.Key.paragraphStyle: style
             ]
@@ -367,15 +379,24 @@ public class SpeedWidget: WidgetWrapper {
             let inputY: CGFloat = self.displayValueState == "io" ? rowHeight + 1 : 1
             let outputY: CGFloat = self.displayValueState == "io" ? 1 : rowHeight + 1
             
+            let inputText = self.formattedSpeed(self.inputValue)
+            let outputText = self.formattedSpeed(self.outputValue)
             let input = NSAttributedString.init(
-                string: Units(bytes: self.inputValue).getReadableSpeed(base: self.base, unit: self.speedUnit, omitUnits: !self.unitsState),
+                string: inputText,
                 attributes: inputStringAttributes
             )
             let output = NSAttributedString.init(
-                string: Units(bytes: self.outputValue).getReadableSpeed(base: self.base, unit: self.speedUnit, omitUnits: !self.unitsState),
+                string: outputText,
                 attributes: outputStringAttributes
             )
-            if self.speedUnit != NetworkSpeedUnitAuto {
+            if self.valueFormat.width == .reserve {
+                rowWidth = self.reservedWidth.width(
+                    "two",
+                    strings: [inputText, outputText],
+                    extra: self.unitVariants(inputText) + self.unitVariants(outputText),
+                    attributes: inputStringAttributes
+                ) + 2 + (Constants.Widget.margin.x*2)
+            } else if self.valueFormat.fixedUnit != nil {
                 rowWidth = max(rowWidth, max(input.size().width, output.size().width).rounded(.up) + (Constants.Widget.margin.x*2))
             }
             
@@ -489,6 +510,23 @@ public class SpeedWidget: WidgetWrapper {
         str.draw(with: rect)
     }
     
+    private func formattedSpeed(_ value: Int64) -> String {
+        let readable = ValueFormatter.speed(value, base: self.base, format: self.valueFormat)
+        return self.unitsState ? "\(readable.value) \(readable.unit)" : readable.value
+    }
+    
+    /// With an automatic unit the label can switch between KB/s, MB/s, GB/s and the legacy
+    /// rounding can switch between "999" and "99.9": reserve room for all of them up front.
+    private func unitVariants(_ text: String) -> [String] {
+        guard self.valueFormat.fixedUnit == nil else {
+            return self.maxValue > 0 ? [self.formattedSpeed(self.maxValue)] : []
+        }
+        let suffix = self.base == .byte ? "B/s" : "b/s"
+        let number = self.valueFormat.decimals == nil ? "888.8" : String(text.prefix(while: { $0 != " " }))
+        guard self.unitsState else { return [number] }
+        return ["K", "M", "G", "T"].map { "\(number) \($0)\(suffix)" }
+    }
+    
     // MARK: - settings
     
     public override func settings() -> NSView {
@@ -571,6 +609,8 @@ public class SpeedWidget: WidgetWrapper {
                 state: self.unitsState
             ))
         ]))
+        
+        view.addArrangedSubview(self.formatSettings.section(ValueFormat.Field.allCases))
         
         view.addArrangedSubview(PreferencesSection([
             PreferencesRow(localizedString("Monochrome accent"), component: self.switchView(
